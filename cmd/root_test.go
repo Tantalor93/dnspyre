@@ -16,6 +16,7 @@ func parseArgs(t *testing.T, args []string) {
 	t.Helper()
 	benchmark = dnsbench.Benchmark{}
 	failConditions = nil
+	batchServerLists = nil
 	_, err := pApp.Parse(preprocessArgs(args))
 	require.NoError(t, err)
 }

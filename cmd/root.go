@@ -30,7 +30,8 @@ var (
 
 	benchmark = dnsbench.Benchmark{}
 
-	failConditions []string
+	failConditions   []string
+	batchServerLists []string
 )
 
 const (
@@ -48,6 +49,9 @@ func init() {
 		"For DoH the format is https://<IP/host>[:port][/path] or http://<IP/host>[:port][/path], if port is not provided then either 443 or 80 port is used. If no path is provided, then /dns-query is used. "+
 		"For DoQ the format is quic://<IP/host>[:port], if port is not provided then port 853 is used. "+
 		"If no server is provided, then system resolver is used or 127.0.0.1").Short('s').StringVar(&benchmark.Server)
+
+	pApp.Flag("batch-json", "Benchmark a comma-separated list of DNS servers sequentially and write a JSON report keyed by server.").
+		PlaceHolder("SERVERS").StringsVar(&batchServerLists)
 
 	pApp.Flag("type", "Query type. Repeatable flag. If multiple query types are specified then each query will be duplicated for each type.").
 		Short('t').Default(dnsbench.DefaultQueryType).EnumsVar(&benchmark.Types, getSupportedDNSTypes()...)
@@ -199,11 +203,21 @@ func init() {
 func Execute() {
 	pApp.Version(Version)
 	kingpin.MustParse(pApp.Parse(preprocessArgs(os.Args[1:])))
+	if code := executeBenchmark(); code != 0 {
+		os.Exit(code)
+	}
+}
 
+func executeBenchmark() int {
 	sigsInt := make(chan os.Signal, 8)
 	signal.Notify(sigsInt, syscall.SIGINT)
+	defer func() {
+		signal.Stop(sigsInt)
+		close(sigsInt)
+	}()
 
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 
 	go func() {
 		_, ok := <-sigsInt
@@ -213,11 +227,19 @@ func Execute() {
 		}
 		cancel()
 
-		<-sigsInt
-
-		close(sigsInt)
-		os.Exit(1)
+		if _, ok := <-sigsInt; ok {
+			os.Exit(1)
+		}
 	}()
+
+	if len(batchServerLists) != 0 {
+		err := runBatchBenchmark(ctx, batchServerLists, benchmark, failConditions, os.Stdout, os.Stderr)
+		if err != nil {
+			printutils.ErrFprintf(os.Stderr, "Batch benchmark failed: %s\n", err.Error())
+			return 1
+		}
+		return 0
+	}
 
 	start := time.Now()
 	res, err := benchmark.Run(ctx)
@@ -225,41 +247,37 @@ func Execute() {
 
 	if err != nil {
 		printutils.ErrFprintf(os.Stderr, "There was an error while starting benchmark: %s\n", err.Error())
-		close(sigsInt)
-		os.Exit(1)
+		return 1
 	}
 
 	if err := reporter.PrintReport(&benchmark, res, start, end.Sub(start)); err != nil {
 		printutils.ErrFprintf(os.Stderr, "There was an error while printing report: %s\n", err.Error())
-		close(sigsInt)
-		os.Exit(1)
+		return 1
 	}
 
-	close(sigsInt)
+	if firstFailedCondition(&benchmark, res, failConditions) != "" {
+		return 1
+	}
+	return 0
+}
 
-	if len(failConditions) > 0 {
-		stats := reporter.Merge(&benchmark, res)
-		for _, f := range failConditions {
-			switch f {
-			case ioerrorFailCondition:
-				if stats.Counters.IOError > 0 {
-					os.Exit(1)
-				}
-			case negativeFailCondition:
-				if stats.Counters.Negative > 0 {
-					os.Exit(1)
-				}
-			case errorFailCondition:
-				if stats.Counters.Error > 0 {
-					os.Exit(1)
-				}
-			case idmismatchFailCondition:
-				if stats.Counters.IDmismatch > 0 {
-					os.Exit(1)
-				}
-			}
+func firstFailedCondition(b *dnsbench.Benchmark, stats []*dnsbench.ResultStats, conditions []string) string {
+	if len(conditions) == 0 {
+		return ""
+	}
+	counters := reporter.Merge(b, stats).Counters
+	counts := map[string]int64{
+		ioerrorFailCondition:    counters.IOError,
+		negativeFailCondition:   counters.Negative,
+		errorFailCondition:      counters.Error,
+		idmismatchFailCondition: counters.IDmismatch,
+	}
+	for _, condition := range conditions {
+		if counts[condition] > 0 {
+			return condition
 		}
 	}
+	return ""
 }
 
 func getSupportedDNSTypes() []string {

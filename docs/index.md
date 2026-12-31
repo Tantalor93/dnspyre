@@ -49,6 +49,8 @@ Flags:
                              if port is not provided then port 853 is used.
                              If no server is provided, then system resolver is
                              used or 127.0.0.1
+      --batch-json=SERVERS   Benchmark a comma-separated list of DNS servers
+                             sequentially and write a JSON report keyed by server.
   -t, --type=A ...           Query type. Repeatable flag. If multiple query
                              types are specified then each query will be
                              duplicated for each type.
